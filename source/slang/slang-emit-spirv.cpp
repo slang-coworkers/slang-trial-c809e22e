@@ -10542,14 +10542,18 @@ struct SPIRVEmitContext : public SourceEmitterBase, public SPIRVEmitSharedContex
     // downstream SPIR-V optimizer is free to algebraically reassociate the whole expression
     // (issue #12198). We therefore seed from every `precise`-decorated value and walk
     // backward over value-flow edges to a fixpoint, marking each floating-point arithmetic
-    // instruction reached. This mirrors the whole-function decoration that `-fp-mode precise`
-    // already produces, but scoped to the `precise` cone so fast math is preserved for the
-    // rest of the module. Marking an extra op is safe -- `NoContraction` only forbids the
-    // optimizer from contracting/reassociating it, so decorating an op that did not need it
-    // can at worst forgo an optimization -- so the walk over-approximates rather than risk
-    // missing a contributor. For instance, a value projected out of an aggregate reaches the
-    // whole aggregate's initializer, so a `precise` field's siblings may be decorated too;
-    // that is a conservative loss of fast math, not a change to their permitted result.
+    // instruction reached. A `precise` struct *member* decorates no value at all -- its
+    // qualifier lowers onto the member's struct key -- so the seed set also includes the
+    // field accesses (`IRFieldExtract` / `IRFieldAddress`) of any key carrying the
+    // qualifier; see the loop below. This mirrors the whole-function decoration that
+    // `-fp-mode precise` already produces, but scoped to the `precise` cone so fast math
+    // is preserved for the rest of the module. Marking an extra op is safe --
+    // `NoContraction` only forbids the optimizer from contracting/reassociating it, so
+    // decorating an op that did not need it can at worst forgo an optimization -- so the
+    // walk over-approximates rather than risk missing a contributor. For instance, a value
+    // projected out of an aggregate reaches the whole aggregate's initializer, so a
+    // `precise` field's siblings may be decorated too; that is a conservative loss of fast
+    // math, not a change to their permitted result.
     //
     // Value-flow edges are followed by inst kind, because a value can reach a `precise`
     // consumer without being one of its direct operands: through a phi when the initializer
@@ -10581,8 +10585,29 @@ struct SPIRVEmitContext : public SourceEmitterBase, public SPIRVEmitSharedContex
                 continue;
             for (auto block : func->getBlocks())
                 for (auto inst : block->getChildren())
+                {
                     if (inst->findDecoration<IRPreciseDecoration>())
+                    {
                         enqueue(inst);
+                        continue;
+                    }
+
+                    // A `precise` qualifier on a struct *member* lowers onto the
+                    // member's struct key (slang-lower-to-ir.cpp), not onto any value
+                    // computed in the body, so the member's field accesses carry the
+                    // seed: an `IRFieldExtract` when the member flows out through the
+                    // aggregate's value (e.g. `return VSOut(a*b + c)`), or an
+                    // `IRFieldAddress` when a value is stored through the member
+                    // (`o.pos = ...`). From there the walk's existing rules reach the
+                    // extracted/stored value's contributors.
+                    IRInst* fieldKey = nullptr;
+                    if (auto fieldExtract = as<IRFieldExtract>(inst))
+                        fieldKey = fieldExtract->getField();
+                    else if (auto fieldAddress = as<IRFieldAddress>(inst))
+                        fieldKey = fieldAddress->getField();
+                    if (fieldKey && fieldKey->findDecoration<IRPreciseDecoration>())
+                        enqueue(inst);
+                }
         }
 
         for (Index i = 0; i < workList.getCount(); i++)
