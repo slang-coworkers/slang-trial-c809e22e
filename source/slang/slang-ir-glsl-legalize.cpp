@@ -4262,6 +4262,13 @@ void legalizeEntryPointParameterForGLSL(
         // one or more global variables for the actual input/output.
         setInsertAfterOrdinaryInst(builder, pp);
         auto localVariable = builder->emitVar(valueType);
+        // A `precise` qualifier on the parameter describes the parameter's *value*,
+        // not the parameter itself, so it must follow the value onto the local
+        // variable that replaces it. This is the only place downstream (e.g. the
+        // SPIR-V emitter's `NoContraction` seeding) can still find it once the
+        // parameter is removed below.
+        if (pp->findDecoration<IRPreciseDecoration>())
+            builder->addSimpleDecoration<IRPreciseDecoration>(localVariable);
         auto localVal = ScalarizedVal::address(localVariable);
 
         if (const auto inOutType = as<IRBorrowInOutParamType>(paramType); inOutType)
